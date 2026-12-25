@@ -87,10 +87,11 @@ WAKE_GRANT_TTL_S = 180.0
 
 # How long one turn may take from the moment SPARK starts on it. Speech policy
 # is asked again before every clip of a long Nest reply, so a window that shut
-# partway would cut him off at night. Covers a slow model call plus the longest
-# reply (nest_speech.MAX_REPLY_S and its last clip). The window is still closed
-# explicitly when the conversation ends.
-WAKE_TURN_TTL_S = 480.0
+# partway would cut him off at night. Covers a slow model call, a camera look,
+# and the longest reply (nest_speech.MAX_REPLY_S and its last clip). The window
+# is still closed explicitly when the conversation ends, and never outlives
+# wake_grant.MAX_CONVERSATION_S.
+WAKE_TURN_TTL_S = 600.0
 
 
 def _refresh_wake_grant(grant_id: str | None) -> None:

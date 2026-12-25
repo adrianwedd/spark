@@ -1599,7 +1599,11 @@ def test_a_nest_reply_does_not_hold_the_onboard_speaker(isolated_project, nest_s
         assert parse_json(run_tool(["bin/tool-voice"], env))["route"] == "nest"
     with FileLock(str(isolated_project["log_dir"] / "voice-nest.lock")):
         payload = parse_json(run_tool(["bin/tool-voice"], {**env, "PX_VOICE_NO_ROUTE": "1"}))
+        assert (payload["status"], payload["route"]) == ("ok", "onboard")
+        # And a reply that finds the Nest busy is said onboard, not lost.
+        payload = parse_json(run_tool(["bin/tool-voice"], env))
     assert (payload["status"], payload["route"]) == ("ok", "onboard")
+    assert payload["route_fallback_reason"] == "another reply is using the Nest"
 
 
 def test_tool_voice_nest_reply_is_not_kept_by_the_relay(isolated_project, nest_stub):

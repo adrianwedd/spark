@@ -190,10 +190,8 @@ def main() -> int:
                 nest = nest_speech.cast_reply(text, _announce, limit=cfg.ANNOUNCE_MAX_CHARS,
                                               lead_s=cfg.ANNOUNCE_CAST_LEAD_S)
         except _FileLockTimeout:
-            payload = {"status": "error", "error": "voice lock timeout", "dry": dry_mode, "text": text}
-            _log_voice(payload)
-            print(json.dumps(payload))
-            return 1
+            nest = nest_speech.CastOutcome(status="error", casts=0, remaining=text,
+                                           reason="another reply is using the Nest")
         if nest.status != "error":
             if nest.casts:
                 _record_nest_history()

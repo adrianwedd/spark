@@ -33,8 +33,8 @@ def test_the_window_stays_open_for_the_longest_reply():
     from pxh import nest_speech
     text = LAUNCHER.read_text(encoding="utf-8")
     ttl = float(re.search(r"^WAKE_TURN_TTL_S = ([\d.]+)$", text, re.M).group(1))
-    model_call_s, slowest_cast_s = 60, 95
-    assert ttl >= (model_call_s + nest_speech.MAX_REPLY_S + slowest_cast_s
+    model_call_s, look_s, slowest_cast_s = 60, 80, 95
+    assert ttl >= (model_call_s + look_s + nest_speech.MAX_REPLY_S + slowest_cast_s
                    + nest_speech.MAX_CLIP_WAIT_S)
     assert "refresh_grant(grant_id, ttl_s=WAKE_TURN_TTL_S)" in text
 
