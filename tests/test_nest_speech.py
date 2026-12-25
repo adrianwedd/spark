@@ -56,6 +56,21 @@ def test_waits_for_each_clip_before_the_next_and_before_returning():
     assert outcome.target == "media_player.nest_hub_max"
 
 
+def test_a_reply_that_runs_too_long_hands_back_the_rest():
+    now = [0.0]
+    asked = []
+
+    def slow(chunk):
+        asked.append(chunk)
+        now[0] += nest_speech.MAX_REPLY_S + 1
+        return _ok()
+
+    outcome = nest_speech.cast_reply("One is here. Two is here.", slow, limit=14,
+                                     sleep=lambda s: None, clock=lambda: now[0])
+    assert asked == ["One is here."]
+    assert (outcome.status, outcome.casts, outcome.remaining) == ("error", 1, "Two is here.")
+
+
 @pytest.mark.parametrize("status", ["error", "suppressed"])
 def test_stopping_partway_reports_only_what_was_not_said(status):
     replies = iter([_ok(), {"status": status, "error": "relay down", "reason": "night_silence"}])

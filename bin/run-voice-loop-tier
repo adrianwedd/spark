@@ -24,7 +24,11 @@ export PX_VOICE_BACKEND=tier
 # This is the launcher px-wake-listen starts, so it is where a spoken "Hey
 # Spark" chooses the Nest. bin/tool-voice applies it to SPARK only and falls
 # back to the onboard speaker. PX_VOICE_ROUTE_NEST=0 keeps replies onboard.
+# The persona is stated because a session without one is SPARK here, and
+# tool-voice will not cast words whose speaker it does not know. An active
+# session persona still replaces it (voice_loop.execute_tool).
 export PX_VOICE_ROUTE_NEST="${PX_VOICE_ROUTE_NEST:-1}"
+export PX_PERSONA="${PX_PERSONA:-spark}"
 
 exec "$SCRIPT_DIR/codex-voice-loop" \
     --backend tier \

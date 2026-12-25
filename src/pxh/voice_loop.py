@@ -169,7 +169,7 @@ def tool_watchdog_grace_s(tool: str) -> float:
 
     Speech blocks until it has been said, and a cold Nest synthesis alone can
     pass the 30s watchdog, which would then kill the loop mid-reply. Tools that
-    move the robot get nothing extra: a hung one should still be cut short.
+    only move the robot get nothing extra: a hung one should still be cut short.
     """
     if VOICE_EFFECT_TABLE[tool] == "audio" and tool not in _SHORT_LEASH_AUDIO_TOOLS:
         return 300.0

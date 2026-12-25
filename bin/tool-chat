@@ -254,6 +254,10 @@ def speak(text: str, dry: bool) -> int:
     env["PX_VOICE_VARIANT"] = GREMLIN_VOICE_VARIANT
     env["PX_VOICE_PITCH"] = GREMLIN_VOICE_PITCH
     env["PX_VOICE_RATE"] = GREMLIN_VOICE_RATE
+    # Never to the household Nest. The voice loop runs this tool with SPARK's
+    # persona and route in the environment, so tool-voice cannot tell that the
+    # words are not his.
+    env["PX_VOICE_NO_ROUTE"] = "1"
     if dry:
         env["PX_DRY"] = "1"
     result = subprocess.run(

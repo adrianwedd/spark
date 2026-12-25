@@ -64,7 +64,7 @@ def _emit(payload: dict) -> int:
     return 0
 
 
-def _is_night_silence() -> bool:
+def _is_night_silence(conversation: bool) -> bool:
     """True during the night-silence window — applies to ALL announce paths.
 
     Delegates to pxh.policy so the Nest path and the onboard speaker
@@ -73,9 +73,11 @@ def _is_night_silence() -> bool:
     # A confirmed, still-active "Hey Spark" conversation is the deliberate
     # exception already recognised by the onboard sink. Without carrying the
     # same exception here, routing an otherwise-authorised reply to a Nest
-    # would turn it back into silence after dark.
+    # would turn it back into silence after dark. Only for the reply itself:
+    # an open conversation does not license a household broadcast at 2am. The
+    # flag can only narrow this; the grant is what permits it.
     return (policy.is_night_hour(dt.datetime.now(HOBART_TZ).hour)
-            and not wake_grant.is_grant_confirmed())
+            and not (conversation and wake_grant.is_grant_confirmed()))
 
 
 def _resolve_targets() -> list[str]:
@@ -176,9 +178,9 @@ def main() -> int:
                       "targets": targets, "text": text[:cfg.ANNOUNCE_MAX_CHARS]})
 
     # Night silence applies to EVERY announce path (incl. user-initiated voice
-    # loop), except inside a confirmed wake conversation.
+    # loop), except a reply inside a confirmed wake conversation.
     # This is the single chokepoint all triggers pass through, so the gate lives here.
-    if _is_night_silence():
+    if _is_night_silence(conversation):
         return _emit({"status": "suppressed", "reason": "night_silence",
                       "voice": cfg.ANNOUNCE_VOICE, "targets": targets})
 

@@ -554,6 +554,8 @@ def test_tool_drive_dry_run(isolated_project):
     assert payload["steer"] == 10
 
 
+@pytest.mark.skipif((PROJECT_ROOT / "state" / "robot-hat-disabled").exists(),
+                    reason="px-env refuses px-drive while the HAT hold is set")
 def test_px_drive_help_renders(isolated_project):
     """A bare `%` in an argparse help string broke `--help` on every Python, and
     on 3.14 (Ubuntu 26.04's system python3) broke px-drive outright, because
@@ -1382,6 +1384,7 @@ class _StubHandler(http.server.BaseHTTPRequestHandler):
     captured = []  # class-level capture: list of (method, path, body)
     cast_status = 200  # HA play_media response code; a test may set 4xx/5xx
     duration_s = 1.2   # clip length the relay reports
+    on_announce = None  # called with no arguments as each clip is requested
 
     def log_message(self, *a):  # silence
         pass
@@ -1404,6 +1407,8 @@ class _StubHandler(http.server.BaseHTTPRequestHandler):
         body = _json.loads(self.rfile.read(length) or b"{}")
         _StubHandler.captured.append(("POST", self.path, body))
         if self.path.endswith("/announce"):
+            if _StubHandler.on_announce:
+                _StubHandler.on_announce()
             self._send(200, {"audio_url": "http://192.168.0.100:7862/audio/abc123.wav",
                              "voice": "data", "cached": False,
                              "duration_s": _StubHandler.duration_s})
@@ -1486,10 +1491,8 @@ def _announced():
             if path.endswith("/announce")]
 
 
-@pytest.mark.parametrize("persona", ["spark", ""])
-def test_tool_voice_routes_spark_conversation_to_nest(isolated_project, nest_stub, persona):
-    payload = parse_json(run_tool(
-        ["bin/tool-voice"], _nest_env(isolated_project, nest_stub, PX_PERSONA=persona)))
+def test_tool_voice_routes_spark_conversation_to_nest(isolated_project, nest_stub):
+    payload = parse_json(run_tool(["bin/tool-voice"], _nest_env(isolated_project, nest_stub)))
     assert payload["status"] == "ok"
     assert payload["route"] == "nest"
     assert payload["target"] == "media_player.nest_hub_max"
@@ -1516,6 +1519,68 @@ def test_tool_voice_nest_returns_after_the_clip_has_played(isolated_project, nes
     assert time.monotonic() - started >= 3.0
 
 
+@pytest.mark.skipif(wake_grant.boot_id() is None, reason="wake grants need Linux's boot id")
+def test_a_conversation_does_not_license_a_broadcast_at_night(
+        isolated_project, nest_stub, tmp_path, monkeypatch):
+    grant_dir = tmp_path / "wakegrant"
+    grant_dir.mkdir()
+    monkeypatch.setenv(wake_grant.GRANT_DIR_ENV, str(grant_dir))
+    assert wake_grant.confirm_grant(wake_grant.open_grant()) is True
+    env = _nest_env(isolated_project, nest_stub, PX_ANNOUNCE_TEXT="Dinner is ready",
+                    PX_NIGHT_SILENCE_START_H="0", PX_NIGHT_SILENCE_END_H="24",
+                    **{wake_grant.GRANT_DIR_ENV: str(grant_dir)})
+    payload = parse_json(run_tool(["bin/tool-announce"], env))
+    assert (payload["status"], payload["reason"]) == ("suppressed", "night_silence")
+    assert _announced() == []
+
+
+def test_a_reply_cut_off_partway_is_finished_onboard(
+        isolated_project, nest_stub, tmp_path, monkeypatch):
+    """Nothing is lost and nothing is said twice."""
+    said = tmp_path / "onboard.txt"
+    player = tmp_path / "player"
+    player.write_text(f'#!/bin/sh\nprintf "%s" "$1" > "{said}"\n')
+    player.chmod(0o755)
+    monkeypatch.setattr(_StubHandler, "cast_status", 200)
+
+    def break_after_the_first():
+        if len(_announced()) > 1:
+            _StubHandler.cast_status = 500
+
+    monkeypatch.setattr(_StubHandler, "on_announce", staticmethod(break_after_the_first))
+    text = " ".join(f"Sentence number {i} has a few words in it." for i in range(12))
+    payload = parse_json(run_tool(["bin/tool-voice"], _nest_env(
+        isolated_project, nest_stub, PX_TEXT=text, PX_VOICE_PLAYER=str(player))))
+    assert (payload["status"], payload["route"], payload["casts"]) == ("ok", "nest+onboard", 1)
+    assert "no target accepted" in payload["route_fallback_reason"]
+    assert f"{_announced()[0]['text']} {said.read_text()}" == text
+    history = json.loads(isolated_project["session_path"].read_text())["history"]
+    assert [h["text"] for h in history] == [text]
+
+
+def test_quiet_mode_stops_a_long_nest_reply_at_the_next_clip(
+        isolated_project, nest_stub, monkeypatch):
+    path = isolated_project["session_path"]
+    monkeypatch.setattr(_StubHandler, "on_announce", staticmethod(
+        lambda: path.write_text(json.dumps({"spark_quiet_mode": True}))))
+    text = " ".join(f"Sentence number {i} has a few words in it." for i in range(12))
+    payload = parse_json(run_tool(
+        ["bin/tool-voice"], _nest_env(isolated_project, nest_stub, PX_TEXT=text)))
+    assert payload["status"] == "suppressed"
+    assert payload["casts"] == len(_announced()) == 1
+
+
+def test_a_nest_reply_does_not_hold_the_onboard_speaker(isolated_project, nest_stub):
+    """A device-local warning gives up after its lock timeout and is never said."""
+    from filelock import FileLock
+    env = _nest_env(isolated_project, nest_stub, PX_VOICE_LOCK_TIMEOUT="1")
+    with FileLock(str(isolated_project["log_dir"] / "voice.lock")):
+        assert parse_json(run_tool(["bin/tool-voice"], env))["route"] == "nest"
+    with FileLock(str(isolated_project["log_dir"] / "voice-nest.lock")):
+        payload = parse_json(run_tool(["bin/tool-voice"], {**env, "PX_VOICE_NO_ROUTE": "1"}))
+    assert (payload["status"], payload["route"]) == ("ok", "onboard")
+
+
 def test_tool_voice_nest_reply_is_not_kept_by_the_relay(isolated_project, nest_stub):
     """A conversation is not a household broadcast: no 7-day relay cache, and
     one history entry for one thing said."""
@@ -1534,12 +1599,42 @@ def test_tool_voice_no_route_override_stays_onboard(isolated_project, nest_stub)
     assert _announced() == []
 
 
-def test_tool_voice_other_personas_never_reach_the_nest(isolated_project, nest_stub):
+@pytest.mark.parametrize("persona", ["", "gremlin", "vixen", "someone-new"])
+def test_tool_voice_only_spark_reaches_the_nest(isolated_project, nest_stub, persona):
     payload = parse_json(run_tool(
         ["bin/tool-voice"],
-        _nest_env(isolated_project, nest_stub, PX_PERSONA="gremlin",
-                  PX_TTS_GREMLIN="http://127.0.0.1:1", _PX_VOICE_PERSONA_DONE="1")))
+        _nest_env(isolated_project, nest_stub, PX_PERSONA=persona,
+                  PX_TTS_GREMLIN="http://127.0.0.1:1", PX_TTS_VIXEN="http://127.0.0.1:1",
+                  _PX_VOICE_PERSONA_DONE="1")))
     assert payload["route"] == "onboard"
+    assert _announced() == []
+
+
+@pytest.mark.parametrize("tool", ["bin/tool-chat", "bin/tool-chat-vixen"])
+def test_unfiltered_chat_never_reaches_the_nest(isolated_project, nest_stub, tool):
+    """The voice loop runs these with SPARK's own persona and route in the
+    environment, so nothing downstream can tell the words are not his."""
+    class Model(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            body = _json.dumps({"response": "Something unfiltered and rather long to say."}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    model = http.server.HTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    try:
+        payload = parse_json(run_tool([tool], _nest_env(
+            isolated_project, nest_stub,
+            PX_OLLAMA_HOST=f"http://127.0.0.1:{model.server_address[1]}")))
+    finally:
+        model.shutdown()
+    assert payload["status"] == "ok" and payload["voice_rc"] == 0   # it did speak
     assert _announced() == []
 
 
@@ -1576,15 +1671,16 @@ def test_spark_launchers_choose_the_nest(isolated_project, tmp_path, launcher, p
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir()
     fake_python = fake_bin / "python"
-    fake_python.write_text('#!/bin/sh\necho "ROUTE=${PX_VOICE_ROUTE_NEST-unset}"\n')
+    fake_python.write_text('#!/bin/sh\necho "ROUTE=${PX_VOICE_ROUTE_NEST-unset} AS=${PX_PERSONA-unset}"\n')
     fake_python.chmod(0o755)
     env = isolated_project["env"].copy()
     env.pop("PX_VOICE_ROUTE_NEST", None)
+    env.pop("PX_PERSONA", None)
     env.update({"PATH": f"{fake_bin}:{env['PATH']}", "VIRTUAL_ENV": "skip-activate",
                 "PX_ENV_SKIP_DOTENV": "1", "PX_DRY": "1"})
     if preset is not None:
         env["PX_VOICE_ROUTE_NEST"] = preset
-    assert run_tool([launcher], env).splitlines()[-1] == f"ROUTE={expected}"
+    assert run_tool([launcher], env).splitlines()[-1] == f"ROUTE={expected} AS=spark"
 
 
 def test_tool_announce_ignores_gpio_leases(isolated_project):

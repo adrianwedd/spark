@@ -25,7 +25,11 @@ from pxh.state import update_session
 
 PROJECT_ROOT = Path(os.environ["PROJECT_ROOT"])
 _lock_timeout = int(os.environ.get("PX_VOICE_LOCK_TIMEOUT", "30"))
-VOICE_LOCK = FileLock(str(Path(os.environ.get("LOG_DIR", PROJECT_ROOT / "logs")) / "voice.lock"), timeout=_lock_timeout)
+_lock_dir = Path(os.environ.get("LOG_DIR", PROJECT_ROOT / "logs"))
+VOICE_LOCK = FileLock(str(_lock_dir / "voice.lock"), timeout=_lock_timeout)
+# Separate, because a cast leaves the onboard speaker free: a long Nest reply
+# must not make a battery warning wait out its lock timeout and go unsaid.
+NEST_LOCK = FileLock(str(_lock_dir / "voice-nest.lock"), timeout=_lock_timeout)
 
 # Content safety filter — block dangerous how-to content before speaking
 import re as _re
@@ -102,14 +106,19 @@ def main() -> int:
     # Deliberately also ahead of the PX_DRY branch: a dry run must model the
     # decision the live path would make, or every dry test of a speaking route
     # asserts behaviour the robot will not show.
-    _verdict = policy_context.evaluate_audio_sink(
-        "tool_voice", {"text": text}, warn_prefix="[tool-voice]")
-    if not _verdict.allowed:
-        payload = {"status": "suppressed", "reason": _verdict.reason,
-                   "text": text[:200]}
+    def _policy_verdict():
+        return policy_context.evaluate_audio_sink(
+            "tool_voice", {"text": text}, warn_prefix="[tool-voice]")
+
+    def _suppress(reason: str) -> int:
+        payload = {"status": "suppressed", "reason": reason, "text": text[:200]}
         _log_voice(payload)
         print(json.dumps(payload))
         return 0
+
+    _verdict = _policy_verdict()
+    if not _verdict.allowed:
+        return _suppress(_verdict.reason)
 
     # If a persona is active, reroute through the persona voice wrapper
     # which rephrases text via Ollama before speaking. SPARK has no rephrase
@@ -146,9 +155,14 @@ def main() -> int:
         not dry_mode
         and os.environ.get("PX_VOICE_ROUTE_NEST") == "1"
         and os.environ.get("PX_VOICE_NO_ROUTE") != "1"
-        and persona in ("", "spark")
+        and persona == "spark"
     ):
         def _announce(chunk: str) -> object:
+            # Asked again for every clip: a long reply runs for a minute or
+            # more, and quiet mode may begin while SPARK is still talking.
+            verdict = _policy_verdict()
+            if not verdict.allowed:
+                return {"status": "suppressed", "reason": verdict.reason}
             try:
                 result = subprocess.run(
                     [str(PROJECT_ROOT / "bin" / "tool-announce")],
@@ -164,8 +178,8 @@ def main() -> int:
                 return {"status": "error", "error": type(exc).__name__}
 
         try:
-            # One voice at a time, as onboard: a second cast replaces the first.
-            with VOICE_LOCK:
+            # A second cast would replace the first mid-sentence.
+            with NEST_LOCK:
                 nest = nest_speech.cast_reply(text, _announce, limit=cfg.ANNOUNCE_MAX_CHARS,
                                               lead_s=cfg.ANNOUNCE_CAST_LEAD_S)
         except _FileLockTimeout:
@@ -203,6 +217,9 @@ def main() -> int:
         "route": "onboard",
     }
     if nest is not None:
+        _verdict = _policy_verdict()
+        if not _verdict.allowed:
+            return _suppress(_verdict.reason)
         # Whatever the Nest already said is not repeated onboard.
         text = nest.remaining
         payload["route_fallback_reason"] = nest.reason
