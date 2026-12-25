@@ -266,6 +266,13 @@ def speak(text: str, dry: bool) -> int:
     env["PX_VOICE_VARIANT"] = VIXEN_VOICE_VARIANT
     env["PX_VOICE_PITCH"] = VIXEN_VOICE_PITCH
     env["PX_VOICE_RATE"] = VIXEN_VOICE_RATE
+    # Never to the household Nest. The voice loop runs this tool with SPARK's
+    # persona and route in the environment, so tool-voice cannot tell that the
+    # words are not his. Nor in SPARK's own voice, which tool-voice would
+    # otherwise pick ahead of the one set above.
+    env["PX_VOICE_NO_ROUTE"] = "1"
+    if env.get("PX_PERSONA") == "spark":
+        del env["PX_PERSONA"]
     if dry:
         env["PX_DRY"] = "1"
     result = subprocess.run(

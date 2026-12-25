@@ -37,7 +37,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pxh.state import update_session
-from pxh import policy
+from pxh import policy, wake_grant
 from pxh import spark_config as cfg
 
 # Test/ops override hooks (production uses spark_config defaults). The tool runs
@@ -64,13 +64,20 @@ def _emit(payload: dict) -> int:
     return 0
 
 
-def _is_night_silence() -> bool:
+def _is_night_silence(conversation: bool) -> bool:
     """True during the night-silence window — applies to ALL announce paths.
 
     Delegates to pxh.policy so the Nest path and the onboard speaker
     (bin/tool-voice) cannot end up disagreeing about when night is.
     """
-    return policy.is_night_hour(dt.datetime.now(HOBART_TZ).hour)
+    # A confirmed, still-active "Hey Spark" conversation is the deliberate
+    # exception already recognised by the onboard sink. Without carrying the
+    # same exception here, routing an otherwise-authorised reply to a Nest
+    # would turn it back into silence after dark. Only for the reply itself:
+    # an open conversation does not license a household broadcast at 2am. The
+    # flag can only narrow this; the grant is what permits it.
+    return (policy.is_night_hour(dt.datetime.now(HOBART_TZ).hour)
+            and not (conversation and wake_grant.is_grant_confirmed()))
 
 
 def _resolve_targets() -> list[str]:
@@ -155,6 +162,10 @@ def main() -> int:
     text = (os.environ.get("PX_ANNOUNCE_TEXT") or "").strip()
     dry = os.environ.get("PX_DRY", "0") != "0"
     private = os.environ.get("PX_ANNOUNCE_PRIVATE", "0") != "0"
+    # Set by bin/tool-voice: one clip of a conversational reply. Kept only as
+    # long as a private message on the relay, which serves audio unauthenticated
+    # and otherwise caches it for a week; and recorded once, by tool-voice.
+    conversation = os.environ.get("PX_ANNOUNCE_CONVERSATION", "0") != "0"
     targets = _resolve_targets()
 
     if not text:
@@ -166,9 +177,10 @@ def main() -> int:
         return _emit({"status": "dry", "voice": cfg.ANNOUNCE_VOICE,
                       "targets": targets, "text": text[:cfg.ANNOUNCE_MAX_CHARS]})
 
-    # Night silence applies to EVERY announce path (incl. user-initiated voice loop).
+    # Night silence applies to EVERY announce path (incl. user-initiated voice
+    # loop), except a reply inside a confirmed wake conversation.
     # This is the single chokepoint all triggers pass through, so the gate lives here.
-    if _is_night_silence():
+    if _is_night_silence(conversation):
         return _emit({"status": "suppressed", "reason": "night_silence",
                       "voice": cfg.ANNOUNCE_VOICE, "targets": targets})
 
@@ -180,7 +192,7 @@ def main() -> int:
         result = _post_json(
             f"{cfg.ANNOUNCE_RELAY_URL}/announce",
             {"text": text[:cfg.ANNOUNCE_MAX_CHARS], "voice": cfg.ANNOUNCE_VOICE,
-             "cache": not private},
+             "cache": not (private or conversation)},
             {"Authorization": f"Bearer {relay_token}"},
             cfg.ANNOUNCE_CONNECT_TIMEOUT, cfg.ANNOUNCE_READ_TIMEOUT,
         )
@@ -231,6 +243,8 @@ def main() -> int:
         payload["cast_errors"] = cast_errors
     if not cast_ok:
         payload["error"] = "no target accepted the cast"
+    if conversation:
+        return _emit(payload)
     try:
         # Private DMs (message_obi) must not leave their text in session
         # bookkeeping — redact, mirroring the thoughts-log redaction in mind.py.

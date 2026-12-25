@@ -17,14 +17,19 @@ import time
 from pathlib import Path
 from filelock import FileLock, Timeout as _FileLockTimeout
 
-from pxh import policy_context
+from pxh import nest_speech, policy_context
+from pxh import spark_config as cfg
 from pxh.logging import log_event
 from pxh.speaker_amp import ensure_speaker_enabled
 from pxh.state import update_session
 
 PROJECT_ROOT = Path(os.environ["PROJECT_ROOT"])
 _lock_timeout = int(os.environ.get("PX_VOICE_LOCK_TIMEOUT", "30"))
-VOICE_LOCK = FileLock(str(Path(os.environ.get("LOG_DIR", PROJECT_ROOT / "logs")) / "voice.lock"), timeout=_lock_timeout)
+_lock_dir = Path(os.environ.get("LOG_DIR", PROJECT_ROOT / "logs"))
+VOICE_LOCK = FileLock(str(_lock_dir / "voice.lock"), timeout=_lock_timeout)
+# Separate, because a cast leaves the onboard speaker free: a long Nest reply
+# must not make a battery warning wait out its lock timeout and go unsaid.
+NEST_LOCK = FileLock(str(_lock_dir / "voice-nest.lock"), timeout=_lock_timeout)
 
 # Content safety filter — block dangerous how-to content before speaking
 import re as _re
@@ -101,19 +106,26 @@ def main() -> int:
     # Deliberately also ahead of the PX_DRY branch: a dry run must model the
     # decision the live path would make, or every dry test of a speaking route
     # asserts behaviour the robot will not show.
-    _verdict = policy_context.evaluate_audio_sink(
-        "tool_voice", {"text": text}, warn_prefix="[tool-voice]")
-    if not _verdict.allowed:
-        payload = {"status": "suppressed", "reason": _verdict.reason,
-                   "text": text[:200]}
+    def _policy_verdict():
+        return policy_context.evaluate_audio_sink(
+            "tool_voice", {"text": text}, warn_prefix="[tool-voice]")
+
+    def _suppress(reason: str) -> int:
+        payload = {"status": "suppressed", "reason": reason, "text": text[:200]}
         _log_voice(payload)
         print(json.dumps(payload))
         return 0
 
+    _verdict = _policy_verdict()
+    if not _verdict.allowed:
+        return _suppress(_verdict.reason)
+
     # If a persona is active, reroute through the persona voice wrapper
-    # which rephrases text via Ollama before speaking
+    # which rephrases text via Ollama before speaking. SPARK has no rephrase
+    # prompt, so for him the wrapper only re-enters this file — under a 45s
+    # timeout that a slow synthesis or a long reply outlives.
     persona = os.environ.get("PX_PERSONA", "")
-    if persona and not os.environ.get("_PX_VOICE_PERSONA_DONE"):
+    if persona not in ("", "spark") and not os.environ.get("_PX_VOICE_PERSONA_DONE"):
         persona_wrapper = Path(os.environ.get("PROJECT_ROOT", ".")) / "bin" / "tool-voice-persona"
         if persona_wrapper.exists():
             env = os.environ.copy()
@@ -132,11 +144,91 @@ def main() -> int:
             return result.returncode
     
     dry_mode = os.environ.get("PX_DRY", "0") != "0"
+    nest = None
+
+    # A SPARK conversation may choose the household Nest as its speech sink.
+    # Keep this opt-in at the launcher rather than changing every producer:
+    # compound tools (Q&A, chat, routines, stories) already converge here, so
+    # they inherit one route and the existing onboard path remains the fallback.
+    # Urgent/device-local callers set PX_VOICE_NO_ROUTE=1 explicitly.
+    if (
+        not dry_mode
+        and os.environ.get("PX_VOICE_ROUTE_NEST") == "1"
+        and os.environ.get("PX_VOICE_NO_ROUTE") != "1"
+        and persona == "spark"
+    ):
+        def _record_nest_history() -> None:
+            update_session(
+                fields={"last_action": "tool_voice"},
+                history_entry={"event": "voice", "text": nest.said,
+                               "dry": False, "route": "nest"},
+            )
+
+        def _announce(chunk: str) -> object:
+            # Asked again for every clip: a long reply runs for a minute or
+            # more, and quiet mode may begin while SPARK is still talking.
+            verdict = _policy_verdict()
+            if not verdict.allowed:
+                return {"status": "suppressed", "reason": verdict.reason}
+            try:
+                result = subprocess.run(
+                    [str(PROJECT_ROOT / "bin" / "tool-announce")],
+                    env={**os.environ, "PX_ANNOUNCE_TEXT": chunk,
+                         "PX_ANNOUNCE_CONVERSATION": "1"},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=95,
+                )
+                return json.loads(result.stdout.strip().splitlines()[-1])
+            except (OSError, subprocess.TimeoutExpired, ValueError, IndexError) as exc:
+                return {"status": "error", "error": type(exc).__name__}
+
+        try:
+            # A second cast would replace the first mid-sentence.
+            with NEST_LOCK:
+                nest = nest_speech.cast_reply(text, _announce, limit=cfg.ANNOUNCE_MAX_CHARS,
+                                              lead_s=cfg.ANNOUNCE_CAST_LEAD_S)
+        except _FileLockTimeout:
+            nest = nest_speech.CastOutcome(status="error", casts=0, remaining=text,
+                                           reason="another reply is using the Nest")
+        if nest.status != "error":
+            if nest.casts:
+                _record_nest_history()
+            payload = {
+                "status": nest.status,
+                "dry": False,
+                "text": text,
+                "route": "nest",
+                "target": nest.target,
+                "casts": nest.casts,
+                "duration_s": nest.duration_s,
+            }
+            if nest.status == "suppressed":
+                payload["reason"] = nest.reason
+            _log_voice(payload)
+            print(json.dumps(payload))
+            return 0
+
+    full_text = text
     payload = {
         "status": "ok",
         "dry": dry_mode,
-        "text": text,
+        "text": full_text,
+        "route": "onboard",
     }
+    if nest is not None:
+        _verdict = _policy_verdict()
+        if not _verdict.allowed:
+            if nest.casts:   # part of it was already said
+                _record_nest_history()
+            return _suppress(_verdict.reason)
+        # Whatever the Nest already said is not repeated onboard.
+        text = nest.remaining
+        payload["route_fallback_reason"] = nest.reason
+        if nest.casts:
+            payload["route"] = "nest+onboard"
+            payload["casts"] = nest.casts
 
     # Network TTS routing by persona
     # GREMLIN → GLaDOS TTS on Pi (localhost:7861)
@@ -306,7 +398,7 @@ def main() -> int:
 
     update_session(
         fields={"last_action": "tool_voice"},
-        history_entry={"event": "voice", "text": text, "dry": dry_mode},
+        history_entry={"event": "voice", "text": full_text, "dry": dry_mode},
     )
     _log_voice(payload)
     print(json.dumps(payload))

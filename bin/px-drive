@@ -37,7 +37,7 @@ def clamp(v, lo, hi):
 def main(argv) -> int:
     parser = argparse.ArgumentParser(description="Drive the robot in a direction for a set time")
     parser.add_argument("--direction", choices=["forward", "backward"], default="forward")
-    parser.add_argument("--speed",    type=int,   default=30,  help="Speed 0-100% (capped at 60)")
+    parser.add_argument("--speed",    type=int,   default=30,  help="Speed 0-100%% (capped at 60)")
     parser.add_argument("--duration", type=float, default=1.0, help="Drive time in seconds (0.1-10)")
     parser.add_argument("--steer",    type=int,   default=0,   help="Steering angle -35…35°")
     parser.add_argument("--dry-run",  action="store_true")

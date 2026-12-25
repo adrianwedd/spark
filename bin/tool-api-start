@@ -52,6 +52,9 @@ def main() -> int:
             stdout=log_fh,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            # The server outlives the conversation that started it, and must
+            # not keep that conversation's Nest route.
+            env={**os.environ, "PX_VOICE_NO_ROUTE": "1"},
         )
 
     PID_FILE.write_text(str(proc.pid))

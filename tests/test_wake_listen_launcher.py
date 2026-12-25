@@ -8,6 +8,7 @@ every announce triggered from a real "Hey Spark" conversation ran with no
 ANNOUNCE_RELAY_TOKEN/PX_HA_TOKEN and 401'd against the relay silently — the
 token itself was never wrong, the process just never had it.
 """
+import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +25,18 @@ def test_px_wake_listen_sources_dot_env_after_px_env():
     )
     exec_idx = text.index("exec \"$PROJECT_ROOT/.venv/bin/python3\"")
     assert dot_env_idx < exec_idx, ".env must be loaded before the listener starts"
+
+
+def test_the_window_stays_open_for_the_longest_reply():
+    """Speech policy is asked before every clip, so at night a window that shut
+    mid-reply would cut SPARK off."""
+    from pxh import nest_speech
+    text = LAUNCHER.read_text(encoding="utf-8")
+    ttl = float(re.search(r"^WAKE_TURN_TTL_S = ([\d.]+)$", text, re.M).group(1))
+    model_call_s, look_s, slowest_cast_s = 60, 80, 95
+    assert ttl >= (model_call_s + look_s + nest_speech.MAX_REPLY_S + slowest_cast_s
+                   + nest_speech.MAX_CLIP_WAIT_S)
+    assert "refresh_grant(grant_id, ttl_s=WAKE_TURN_TTL_S)" in text
 
 
 def test_every_grant_refresh_goes_through_the_helper_that_survives_a_failed_write():
