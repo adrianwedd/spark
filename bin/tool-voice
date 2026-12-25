@@ -157,6 +157,13 @@ def main() -> int:
         and os.environ.get("PX_VOICE_NO_ROUTE") != "1"
         and persona == "spark"
     ):
+        def _record_nest_history() -> None:
+            update_session(
+                fields={"last_action": "tool_voice"},
+                history_entry={"event": "voice", "text": text,
+                               "dry": False, "route": "nest"},
+            )
+
         def _announce(chunk: str) -> object:
             # Asked again for every clip: a long reply runs for a minute or
             # more, and quiet mode may begin while SPARK is still talking.
@@ -188,6 +195,8 @@ def main() -> int:
             print(json.dumps(payload))
             return 1
         if nest.status != "error":
+            if nest.casts:
+                _record_nest_history()
             payload = {
                 "status": nest.status,
                 "dry": False,
@@ -199,12 +208,6 @@ def main() -> int:
             }
             if nest.status == "suppressed":
                 payload["reason"] = nest.reason
-            if nest.casts:
-                update_session(
-                    fields={"last_action": "tool_voice"},
-                    history_entry={"event": "voice", "text": text,
-                                   "dry": False, "route": "nest"},
-                )
             _log_voice(payload)
             print(json.dumps(payload))
             return 0
@@ -219,6 +222,8 @@ def main() -> int:
     if nest is not None:
         _verdict = _policy_verdict()
         if not _verdict.allowed:
+            if nest.casts:   # part of it was already said
+                _record_nest_history()
             return _suppress(_verdict.reason)
         # Whatever the Nest already said is not repeated onboard.
         text = nest.remaining

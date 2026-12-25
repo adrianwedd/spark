@@ -1570,6 +1570,25 @@ def test_quiet_mode_stops_a_long_nest_reply_at_the_next_clip(
     assert payload["casts"] == len(_announced()) == 1
 
 
+def test_a_half_said_reply_is_remembered_when_quiet_mode_blocks_the_rest(
+        isolated_project, nest_stub, monkeypatch):
+    path = isolated_project["session_path"]
+    monkeypatch.setattr(_StubHandler, "cast_status", 200)
+
+    def fail_and_go_quiet():
+        if len(_announced()) > 1:
+            _StubHandler.cast_status = 500
+            path.write_text(json.dumps({"spark_quiet_mode": True}))
+
+    monkeypatch.setattr(_StubHandler, "on_announce", staticmethod(fail_and_go_quiet))
+    text = " ".join(f"Sentence number {i} has a few words in it." for i in range(12))
+    payload = parse_json(run_tool(
+        ["bin/tool-voice"], _nest_env(isolated_project, nest_stub, PX_TEXT=text)))
+    assert payload["status"] == "suppressed"
+    history = json.loads(path.read_text())["history"]
+    assert [h["text"] for h in history if h["event"] == "voice"] == [text]
+
+
 def test_a_nest_reply_does_not_hold_the_onboard_speaker(isolated_project, nest_stub):
     """A device-local warning gives up after its lock timeout and is never said."""
     from filelock import FileLock
@@ -1613,10 +1632,17 @@ def test_tool_voice_only_spark_reaches_the_nest(isolated_project, nest_stub, per
 @pytest.mark.parametrize("tool", ["bin/tool-chat", "bin/tool-chat-vixen"])
 def test_unfiltered_chat_never_reaches_the_nest(isolated_project, nest_stub, tool):
     """The voice loop runs these with SPARK's own persona and route in the
-    environment, so nothing downstream can tell the words are not his."""
+    environment, so nothing downstream can tell the words are not his. Nor do
+    they come out of the onboard speaker in his voice."""
+    asked_for_sparks_voice = []
+
     class Model(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
+
+        def do_GET(self):
+            asked_for_sparks_voice.append(self.path)
+            self.send_error(503)
 
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -1628,14 +1654,15 @@ def test_unfiltered_chat_never_reaches_the_nest(isolated_project, nest_stub, too
 
     model = http.server.HTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=model.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{model.server_address[1]}"
     try:
         payload = parse_json(run_tool([tool], _nest_env(
-            isolated_project, nest_stub,
-            PX_OLLAMA_HOST=f"http://127.0.0.1:{model.server_address[1]}")))
+            isolated_project, nest_stub, PX_OLLAMA_HOST=base, PX_TTS_SPARK=base)))
     finally:
         model.shutdown()
     assert payload["status"] == "ok" and payload["voice_rc"] == 0   # it did speak
     assert _announced() == []
+    assert asked_for_sparks_voice == []
 
 
 @pytest.mark.skipif(wake_grant.boot_id() is None, reason="wake grants need Linux's boot id")
