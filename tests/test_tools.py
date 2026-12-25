@@ -553,6 +553,16 @@ def test_tool_drive_dry_run(isolated_project):
     assert payload["steer"] == 10
 
 
+def test_px_drive_help_renders(isolated_project):
+    """A bare `%` in an argparse help string broke `--help` on every Python, and
+    on 3.14 (Ubuntu 26.04's system python3) broke px-drive outright, because
+    add_argument() now formats the string as it is declared."""
+    result = subprocess.run(["bin/px-drive", "--help"], cwd=PROJECT_ROOT, text=True,
+                            capture_output=True, env=isolated_project["env"])
+    assert result.returncode == 0, result.stderr
+    assert "Speed 0-100% (capped at 60)" in result.stdout
+
+
 def test_tool_drive_invalid_direction(isolated_project):
     env = isolated_project["env"].copy()
     env["PX_DRY"] = "1"
