@@ -1635,6 +1635,41 @@ def test_tool_voice_only_spark_reaches_the_nest(isolated_project, nest_stub, per
     assert _announced() == []
 
 
+def test_an_api_server_started_by_voice_does_not_keep_the_nest_route(
+        isolated_project, nest_stub, tmp_path):
+    root = tmp_path / "copy"
+    (root / "bin").mkdir(parents=True)
+    for name in ("px-env", "tool-api-start"):
+        shutil.copy(PROJECT_ROOT / "bin" / name, root / "bin" / name)
+    (root / "src").symlink_to(PROJECT_ROOT / "src")
+    seen = tmp_path / "seen"
+    server = root / "bin" / "px-api-server"
+    server.write_text(f'#!/bin/sh\necho "$PX_VOICE_NO_ROUTE" > "{seen}.tmp"\nmv "{seen}.tmp" "{seen}"\n')
+    server.chmod(0o755)
+    env = _nest_env(isolated_project, nest_stub)
+    env.pop("PROJECT_ROOT", None)
+    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"
+    result = subprocess.run([str(root / "bin" / "tool-api-start")], env=env, text=True,
+                            capture_output=True, check=False, timeout=30)
+    assert result.returncode == 0, result.stderr
+    deadline = time.monotonic() + 10
+    while not seen.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert seen.read_text().strip() == "1"
+
+
+def test_a_timer_set_in_conversation_goes_off_onboard(isolated_project, nest_stub, tmp_path):
+    spoken = tmp_path / "spoken.txt"
+    player = tmp_path / "player"
+    player.write_text(f'#!/bin/sh\nprintf "%s" "$1" > "{spoken}"\n')
+    player.chmod(0o755)
+    run_tool(["bin/px-timer"], _nest_env(
+        isolated_project, nest_stub, PX_TIMER_SECONDS="1", PX_TIMER_LABEL="Eggs",
+        PX_VOICE_PLAYER=str(player)))
+    assert spoken.read_text() == "Timer done! Eggs"
+    assert _announced() == []
+
+
 @pytest.mark.parametrize("reply", [
     {"tool": "tool_voice", "params": {"text": "The sky is blue today."}},
     {"tool": "tool_perform", "params": {"steps": [

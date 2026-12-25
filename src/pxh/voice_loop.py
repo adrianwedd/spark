@@ -1392,6 +1392,9 @@ def supervisor_loop(args: argparse.Namespace) -> None:
     heartbeat_lock = threading.Lock()
     heartbeat_val: list = [time.monotonic()]
     if args.input_mode != "text":
+        # The watchdog counts time spent speaking, and a Nest reply waits for
+        # synthesis and playback, so it would be killed partway.
+        os.environ["PX_VOICE_NO_ROUTE"] = "1"
         watchdog = threading.Thread(
             target=watchdog_thread_func, args=(heartbeat_lock, heartbeat_val, args.watchdog_timeout), daemon=True
         )

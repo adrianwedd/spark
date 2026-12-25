@@ -389,6 +389,23 @@ def test_supervisor_loop_logs_the_serving_tier_not_unknown(monkeypatch):
     assert recorded == [("All cool here, Obi.", "ollama-m5")]
 
 
+@pytest.mark.parametrize("mode,onboard_only", [("voice", "1"), ("text", None)])
+def test_only_the_mode_with_a_watchdog_stays_off_the_nest(monkeypatch, mode, onboard_only):
+    """The watchdog would kill a Nest reply partway. px-wake-listen uses text
+    mode, which has none, and must keep the route."""
+    monkeypatch.setenv("PX_VOICE_NO_ROUTE", "placeholder")   # restored afterwards
+    monkeypatch.delenv("PX_VOICE_NO_ROUTE")
+    monkeypatch.setattr(voice_loop, "ensure_session", lambda: None)
+    monkeypatch.setattr(voice_loop, "load_session", lambda: {"listening": True})
+    monkeypatch.setattr(voice_loop, "read_prompt", lambda path: "system prompt")
+    monkeypatch.setattr(voice_loop, "capture_text_input", lambda: None)
+    monkeypatch.setattr(voice_loop, "capture_voice_input", lambda cmd: None)
+    monkeypatch.setattr(voice_loop, "watchdog_thread_func", lambda *a: None)
+    voice_loop.supervisor_loop(voice_loop.parse_args(
+        ["--backend", "tier", "--max-turns", "1", "--input-mode", mode]))
+    assert voice_loop.os.environ.get("PX_VOICE_NO_ROUTE") == onboard_only
+
+
 def test_supervisor_loop_labels_a_command_turn_from_its_adapter(monkeypatch):
     """The other backend: `--backend command` has no tier result to read, so the
     label comes from the adapter the launcher chose."""
