@@ -338,6 +338,8 @@ def test_watchdog_waits_for_speech_but_not_for_motion():
     be given the same patience."""
     assert voice_loop.tool_watchdog_grace_s("tool_voice") >= 120
     assert voice_loop.tool_watchdog_grace_s("tool_story") >= 120
+    # tool-describe-scene: a 60s vision call and photo, then 420s for speech
+    assert voice_loop.tool_watchdog_grace_s("tool_describe_scene") >= 60 + 20 + 420
     for tool in ("tool_drive", "tool_circle", "tool_figure8", "tool_wander",
                  "tool_look", "tool_emote", "tool_perform", "tool_stop"):
         assert voice_loop.tool_watchdog_grace_s(tool) == 0

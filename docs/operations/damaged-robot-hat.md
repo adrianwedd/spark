@@ -37,7 +37,9 @@ The onboard speaker is driven through the HAT's DAC and amplifier. A clean
 `aplay` exit or a synthesised WAV does not show that it can be heard. SPARK's
 conversational replies prefer the Google Nest and use the onboard speaker only
 as a fallback, so treat a reply logged with `route: "onboard"` as unconfirmed
-until someone in the room has heard it.
+until someone in the room has heard it. The hold refuses `tool-perform`, which
+SPARK prefers for replies, so its words are spoken without the movement.
+Unfiltered chat (`tool-chat`) never uses the Nest and stays onboard only.
 Preserve invalid/stale `battery.json` outside the active state location. Battery
 readers reject samples older than 90 seconds, future or timezone-free stamps,
 invalid percentages and voltages outside the supported 2S range (5–9 V).

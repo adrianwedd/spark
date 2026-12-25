@@ -42,6 +42,7 @@ _SENTENCE_END = re.compile(r"(?<=[.!?\u2026])\s+")
 class CastOutcome:
     status: str                 # "ok", "suppressed" or "error"
     casts: int                  # clips accepted before this outcome
+    said: str = ""              # the text of those clips
     remaining: str = ""         # text not yet said, for the onboard fallback
     reason: str | None = None
     target: str | None = None
@@ -101,6 +102,7 @@ def cast_reply(text: str, announce: Callable[[str], object], *, limit: int,
             return CastOutcome(
                 status="suppressed" if suppressed else "error",
                 casts=i,
+                said=" ".join(chunks[:i]),
                 remaining=" ".join(chunks[i:]),
                 reason=str(result.get("reason" if suppressed else "error")
                            or ("suppressed" if suppressed else "announce failed")),
@@ -111,4 +113,5 @@ def cast_reply(text: str, announce: Callable[[str], object], *, limit: int,
         seconds = _clip_seconds(result.get("duration_s"), chunk)
         total += seconds
         sleep(min(seconds + lead_s, MAX_CLIP_WAIT_S))
-    return CastOutcome(status="ok", casts=len(chunks), target=target, duration_s=total)
+    return CastOutcome(status="ok", casts=len(chunks), said=" ".join(chunks),
+                       target=target, duration_s=total)

@@ -160,7 +160,7 @@ def main() -> int:
         def _record_nest_history() -> None:
             update_session(
                 fields={"last_action": "tool_voice"},
-                history_entry={"event": "voice", "text": text,
+                history_entry={"event": "voice", "text": nest.said,
                                "dry": False, "route": "nest"},
             )
 

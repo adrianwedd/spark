@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -1586,7 +1587,8 @@ def test_a_half_said_reply_is_remembered_when_quiet_mode_blocks_the_rest(
         ["bin/tool-voice"], _nest_env(isolated_project, nest_stub, PX_TEXT=text)))
     assert payload["status"] == "suppressed"
     history = json.loads(path.read_text())["history"]
-    assert [h["text"] for h in history if h["event"] == "voice"] == [text]
+    # Only what was said, so SPARK does not believe he finished.
+    assert [h["text"] for h in history if h["event"] == "voice"] == [_announced()[0]["text"]]
 
 
 def test_a_nest_reply_does_not_hold_the_onboard_speaker(isolated_project, nest_stub):
@@ -1627,6 +1629,56 @@ def test_tool_voice_only_spark_reaches_the_nest(isolated_project, nest_stub, per
                   _PX_VOICE_PERSONA_DONE="1")))
     assert payload["route"] == "onboard"
     assert _announced() == []
+
+
+@pytest.mark.parametrize("reply", [
+    {"tool": "tool_voice", "params": {"text": "The sky is blue today."}},
+    {"tool": "tool_perform", "params": {"steps": [
+        {"emote": "happy", "speak": "The sky"}, {"pause": 0.1}, {"speak": "is blue today."}]}},
+])
+def test_hey_spark_is_answered_on_the_nest_while_the_hat_is_held(
+        isolated_project, nest_stub, tmp_path, reply):
+    """The whole turn, from the launcher px-wake-listen starts to the cast.
+
+    The prompts prefer tool_perform and the hold refuses it, so a test that
+    begins at tool-voice cannot see that the usual reply was silence. Runs a
+    copy of the project because the hold marker belongs to the checkout.
+    """
+    root = tmp_path / "held"
+    for part in ("bin", "src", "docs/prompts"):
+        shutil.copytree(PROJECT_ROOT / part, root / part,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    (root / "state").mkdir()
+    (root / "state" / "robot-hat-disabled").touch()
+
+    class Model(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            body = _json.dumps({"response": _json.dumps(reply), "done": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    model = http.server.HTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    env = _nest_env(isolated_project, nest_stub,
+                    PX_M5_SPARK_HOST=f"http://127.0.0.1:{model.server_address[1]}",
+                    PX_M5_SPARK_MODEL="stub:latest", PX_STATE_DIR=str(root / "state"))
+    for name in ("PROJECT_ROOT", "PYTHONPATH", "PX_PERSONA", "PX_VOICE_ROUTE_NEST", "PX_TEXT"):
+        env.pop(name, None)   # the launcher has to supply these itself
+    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"
+    try:
+        result = subprocess.run([str(root / "bin" / "run-voice-loop-tier"), "--max-turns", "1"],
+                                input="what colour is the sky", cwd=root, env=env, text=True,
+                                capture_output=True, check=False, timeout=90)
+    finally:
+        model.shutdown()
+    assert [a["text"] for a in _announced()] == ["The sky is blue today."], (
+        result.stdout[-1500:] + result.stderr[-1500:])
 
 
 @pytest.mark.parametrize("tool", ["bin/tool-chat", "bin/tool-chat-vixen"])

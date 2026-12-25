@@ -233,10 +233,11 @@ def main() -> int:
         # tests/test_wander.py::test_describe_scene_timeout_has_margin_over_claude
         #
         # A Nest reply waits for synthesis and for every clip to play, so it
-        # gets longer. That never reaches wander, which sets PX_VOICE_NO_ROUTE.
+        # gets longer: nest_speech.MAX_REPLY_S plus one last slow clip. That
+        # never reaches wander, which sets PX_VOICE_NO_ROUTE.
         routed_to_nest = (env.get("PX_VOICE_ROUTE_NEST") == "1"
                           and env.get("PX_VOICE_NO_ROUTE") != "1")
-        speech_timeout = 300 if routed_to_nest else 60
+        speech_timeout = 420 if routed_to_nest else 60
         try:
             subprocess.run([str(TOOL_VOICE)], capture_output=True, text=True,
                            check=False, env=env, timeout=speech_timeout)

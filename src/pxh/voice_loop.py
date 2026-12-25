@@ -170,10 +170,30 @@ def tool_watchdog_grace_s(tool: str) -> float:
     Speech blocks until it has been said, and a cold Nest synthesis alone can
     pass the 30s watchdog, which would then kill the loop mid-reply. Tools that
     only move the robot get nothing extra: a hung one should still be cut short.
+
+    Has to outlast tool-describe-scene: its camera and vision call, then its
+    own 420s allowance for speech.
     """
     if VOICE_EFFECT_TABLE[tool] == "audio" and tool not in _SHORT_LEASH_AUDIO_TOOLS:
-        return 300.0
+        return 600.0
     return 0.0
+
+
+def words_still_to_say(tool: str, env_overrides: Dict[str, str], payload: Any) -> str:
+    """What the person should hear that the tool itself did not say.
+
+    The prompts prefer tool_perform for replies, and the damaged-HAT hold
+    refuses that whole tool. The hold is about movement: speech stays
+    available, so the words of a refused performance are still spoken.
+    """
+    if not isinstance(payload, dict):
+        return ""
+    if tool == "tool_weather":
+        return payload.get("summary") or ""
+    if tool == "tool_perform" and payload.get("status") == "unavailable":
+        steps = json.loads(env_overrides["PX_PERFORM_STEPS"])
+        return " ".join(" ".join(str(s.get("speak") or "") for s in steps).split())
+    return ""
 
 
 def classify_effect(tool: str, params: Dict[str, Any]) -> str:
@@ -1552,35 +1572,34 @@ def supervisor_loop(args: argparse.Namespace) -> None:
             print(tool_stderr.strip(), file=sys.stderr)
 
         voice_result = None
-        if tool == "tool_weather":
-            summary = tool_payload.get("summary") if isinstance(tool_payload, dict) else None
-            if summary:
-                with heartbeat_lock:
-                    heartbeat_val[0] = time.monotonic() + tool_watchdog_grace_s("tool_voice")
-                try:
-                    rc_voice, voice_stdout, voice_stderr = execute_tool(
-                        "tool_voice",
-                        {"PX_TEXT": summary},
-                        args.dry_run,
-                    )
-                except VoiceLoopError as exc:
-                    print(f"[voice-loop] Voice execution error: {exc}")
-                else:
-                    log_event(
-                        "voice-loop",
-                        {"turn": turn, "tool": "tool_voice", "returncode": rc_voice, "dry": args.dry_run},
-                    )
-                    if voice_stdout.strip():
-                        print(voice_stdout.strip())
-                    if voice_stderr.strip():
-                        print(voice_stderr.strip(), file=sys.stderr)
-                    voice_result = {
-                        "returncode": rc_voice,
-                        "stdout": voice_stdout[-1000:],
-                        "stderr": voice_stderr[-1000:],
-                    }
-                with heartbeat_lock:
-                    heartbeat_val[0] = time.monotonic()
+        unsaid = words_still_to_say(tool, env_overrides, tool_payload)
+        if unsaid:
+            with heartbeat_lock:
+                heartbeat_val[0] = time.monotonic() + tool_watchdog_grace_s("tool_voice")
+            try:
+                rc_voice, voice_stdout, voice_stderr = execute_tool(
+                    "tool_voice",
+                    {"PX_TEXT": unsaid},
+                    args.dry_run,
+                )
+            except VoiceLoopError as exc:
+                print(f"[voice-loop] Voice execution error: {exc}")
+            else:
+                log_event(
+                    "voice-loop",
+                    {"turn": turn, "tool": "tool_voice", "returncode": rc_voice, "dry": args.dry_run},
+                )
+                if voice_stdout.strip():
+                    print(voice_stdout.strip())
+                if voice_stderr.strip():
+                    print(voice_stderr.strip(), file=sys.stderr)
+                voice_result = {
+                    "returncode": rc_voice,
+                    "stdout": voice_stdout[-1000:],
+                    "stderr": voice_stderr[-1000:],
+                }
+            with heartbeat_lock:
+                heartbeat_val[0] = time.monotonic()
 
         if voice_result is not None:
             transcript_entry["voice_result"] = voice_result
