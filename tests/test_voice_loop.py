@@ -331,3 +331,13 @@ def test_main_starts_anyway_for_dry_run_and_says_so(monkeypatch, capsys):
     assert rc == 0 and ran, "dry-run must still reach the loop"
     err = capsys.readouterr().err
     assert "PX_M5_SPARK_MODEL" in err and "dry-run" in err
+
+
+def test_watchdog_waits_for_speech_but_not_for_motion():
+    """A Nest reply can take longer than the 30s watchdog; a hung motor must not
+    be given the same patience."""
+    assert voice_loop.tool_watchdog_grace_s("tool_voice") >= 120
+    assert voice_loop.tool_watchdog_grace_s("tool_story") >= 120
+    for tool in ("tool_drive", "tool_circle", "tool_figure8", "tool_wander",
+                 "tool_look", "tool_emote", "tool_perform", "tool_stop"):
+        assert voice_loop.tool_watchdog_grace_s(tool) == 0

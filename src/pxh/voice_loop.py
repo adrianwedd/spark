@@ -160,6 +160,22 @@ VOICE_EFFECT_OVERRIDES: Dict[str, Callable[[Dict[str, Any]], str]] = {
 }
 
 
+# px-perform speaks for itself, never through tool-voice, and it moves servos.
+_SHORT_LEASH_AUDIO_TOOLS = frozenset({"tool_perform"})
+
+
+def tool_watchdog_grace_s(tool: str) -> float:
+    """Extra seconds the voice-loop watchdog allows while `tool` runs.
+
+    Speech blocks until it has been said, and a cold Nest synthesis alone can
+    pass the 30s watchdog, which would then kill the loop mid-reply. Tools that
+    move the robot get nothing extra: a hung one should still be cut short.
+    """
+    if VOICE_EFFECT_TABLE[tool] == "audio" and tool not in _SHORT_LEASH_AUDIO_TOOLS:
+        return 300.0
+    return 0.0
+
+
 def classify_effect(tool: str, params: Dict[str, Any]) -> str:
     """Map a requested tool to the semantic effect policy reasons about."""
     override = VOICE_EFFECT_OVERRIDES.get(tool)
@@ -1482,7 +1498,7 @@ def supervisor_loop(args: argparse.Namespace) -> None:
             continue
 
         with heartbeat_lock:
-            heartbeat_val[0] = time.monotonic()
+            heartbeat_val[0] = time.monotonic() + tool_watchdog_grace_s(tool)
         try:
             if tool == "tool_dopamine_menu" and len(user_text) <= 512 and chr(0) not in user_text:
                 env_overrides["PX_DOPAMINE_REQUEST"] = user_text
@@ -1540,7 +1556,7 @@ def supervisor_loop(args: argparse.Namespace) -> None:
             summary = tool_payload.get("summary") if isinstance(tool_payload, dict) else None
             if summary:
                 with heartbeat_lock:
-                    heartbeat_val[0] = time.monotonic()
+                    heartbeat_val[0] = time.monotonic() + tool_watchdog_grace_s("tool_voice")
                 try:
                     rc_voice, voice_stdout, voice_stderr = execute_tool(
                         "tool_voice",

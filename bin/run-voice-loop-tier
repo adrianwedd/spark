@@ -21,6 +21,11 @@ source "$SCRIPT_DIR/px-env"
 # into architecture.
 export PX_VOICE_BACKEND=tier
 
+# This is the launcher px-wake-listen starts, so it is where a spoken "Hey
+# Spark" chooses the Nest. bin/tool-voice applies it to SPARK only and falls
+# back to the onboard speaker. PX_VOICE_ROUTE_NEST=0 keeps replies onboard.
+export PX_VOICE_ROUTE_NEST="${PX_VOICE_ROUTE_NEST:-1}"
+
 exec "$SCRIPT_DIR/codex-voice-loop" \
     --backend tier \
     --prompt "$SCRIPT_DIR/../docs/prompts/voice-system.md" \
