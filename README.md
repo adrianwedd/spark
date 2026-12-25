@@ -261,8 +261,10 @@ Tools that need GPIO call `yield_alive` first (defined in `px-env` as `kill -USR
 
 ```
 tool-voice
+ ├── if SPARK and PX_VOICE_ROUTE_NEST=1 → Google Nest, clip by clip
+ │    (FileLock logs/voice-nest.lock; anything not cast continues below)
  ├── FileLock(logs/voice.lock)        (serialise — no overlapping streams)
- ├── if session.persona set → tool-voice-persona (Ollama Cloud rephrasing first)
+ ├── if persona is GREMLIN or VIXEN → tool-voice-persona (Ollama Cloud rephrasing first)
  ├── robot_hat.enable_speaker()       (GPIO 20 HIGH → speaker amp on)
  ├── espeak -v en+m3 -p 82 -s 120     (SPARK voice — male variant 3, moderate pitch)
  │    → WAV piped to aplay -D robothat
