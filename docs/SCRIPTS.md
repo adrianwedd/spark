@@ -705,8 +705,13 @@ PX_TEXT="Hello world" PX_DRY=0 bin/tool-voice
 | `PX_VOICE_DEVICE` | No | ALSA device (default: `robothat`) |
 | `PX_VOICE_RATE` | No | espeak speaking rate in wpm (default: `150`) |
 | `PX_VOICE_PLAYER` | No | Override speech engine (`espeak` or `say`) |
+| `PX_PERSONA` | No | Whose words these are. Only `spark` may use the Nest |
+| `PX_VOICE_ROUTE_NEST` | No | `1` = try the Google Nest first. Set by `run-voice-loop-tier` and `px-spark`; set it to `0` to stay onboard |
+| `PX_VOICE_NO_ROUTE` | No | `1` = onboard only, whatever else is set. Used by battery warnings, timers, the unfiltered chat tools, `--input-mode voice` and an API server started by voice |
 
-**Speech pipeline:**
+**Nest route:** a SPARK reply is split into clips of up to 200 characters and cast through `tool-announce`. If a cast fails, or another reply holds the Nest for longer than the lock timeout (30s), the unsaid part is spoken onboard and the JSON says `"route": "onboard"` or `"nest+onboard"`. `"status": "ok"` means Home Assistant accepted the casts, not that anyone heard them. Only replies use the Nest: a timer set during a conversation goes off onboard.
+
+**Onboard speech pipeline:**
 1. Enable robot-hat speaker amp: `sudo -n python3 -c "from robot_hat import enable_speaker; enable_speaker()"`.
 2. `espeak -s RATE --stdout "TEXT"` → pipe to `aplay -q [-D DEVICE]`.
 
@@ -980,8 +985,9 @@ bin/run-voice-loop-tier [--input-mode text|voice] [--dry-run] [--max-turns N] [.
 
 **What it does:**
 1. Sets `PX_VOICE_BACKEND=tier` — voice turns call the cognition tier directly (`pxh.m5`; see the no-resident-Claude invariant in CLAUDE.md).
-2. Passes `--backend brain --prompt docs/prompts/claude-voice-system.md` to `codex-voice-loop`.
-3. Calls `codex-voice-loop` with all remaining arguments forwarded.
+2. Sets `PX_PERSONA=spark` and `PX_VOICE_ROUTE_NEST=1` unless they are already set, so SPARK's replies go to the Google Nest (see `bin/tool-voice`).
+3. Passes `--backend tier --prompt docs/prompts/voice-system.md` to `codex-voice-loop`.
+4. Calls `codex-voice-loop` with all remaining arguments forwarded.
 
 There is no cold `claude -p` path and no resident session — `bin/claude-voice-bridge`, `bin/px-claude-session` and the mailbox were all deleted rather than deprecated (#317 Phase 3).
 
@@ -1447,11 +1453,11 @@ Uses `datetime.now(timezone.utc)` (not the deprecated `utcnow()`).
 6. Extract action: scan stdout for last valid JSON object (reverse line scan, then multi-line fallback via `JSONDecoder.raw_decode`).
 7. Validate action: check tool name, type-check and clamp all params.
 8. Execute tool: run `bin/tool-*` with params as env vars.
-9. Post-process: if `tool_weather`, auto-call `tool_voice` with the `summary` field.
+9. Post-process: if `tool_weather`, auto-call `tool_voice` with the `summary` field. If the damaged-HAT hold refused `tool_perform`, call `tool_voice` with its words.
 10. Update session and log transcript entry.
 11. If `--exit-on-stop` and tool was `tool_stop`, break.
 
-**Watchdog thread:** Only started in voice mode (`--input-mode voice`). Heartbeat state is a `threading.Lock` + a 1-element list `heartbeat_val: list[float]`; the producer overwrites the slot under the lock each turn, the watchdog reads it under the lock each tick. No accumulating queue — only the latest timestamp matters (issue #142 refactor: queue.Queue → lock + mutable list). If no heartbeat for `watchdog_timeout` seconds, sends `SIGTERM` to itself for a clean shutdown (so `finally` blocks run, FileLocks release, atexit handlers fire); falls back to `os._exit(1)` only if SIGTERM doesn't terminate within a 5-second grace window. In text mode (slow typists), no watchdog.
+**Watchdog thread:** Only started in voice mode (`--input-mode voice`). Heartbeat state is a `threading.Lock` + a 1-element list `heartbeat_val: list[float]`; the producer overwrites the slot under the lock each turn, the watchdog reads it under the lock each tick. No accumulating queue — only the latest timestamp matters (issue #142 refactor: queue.Queue → lock + mutable list). If no heartbeat for `watchdog_timeout` seconds, sends `SIGTERM` to itself for a clean shutdown (so `finally` blocks run, FileLocks release, atexit handlers fire); falls back to `os._exit(1)` only if SIGTERM doesn't terminate within a 5-second grace window. In text mode (slow typists), no watchdog. Speech counts against the limit, so voice mode keeps replies onboard and off the Nest. The wake listener uses text mode, so its replies do use the Nest.
 
 **Security:** `capture_voice_input` rejects shell metacharacters (`|`, `;`, `&&`, `||`, `>`, `<`) in `--transcriber-cmd` to prevent injection.
 

@@ -168,8 +168,11 @@ def test_trusted_inputs_refuse_writable_or_foreign_components(monkeypatch, mode,
 
 
 def test_real_root_owned_file_is_accepted_without_executing_it():
-    launcher = load_launcher()
-    launcher.trusted_path(Path("/usr/bin/true"))
+    # A regular file, not merely a familiar one: /usr/bin/true is a symlink to
+    # gnutrue on Ubuntu 26.04, and refusing a symlink is the launcher's job.
+    real = next(p for p in (Path("/usr/lib/os-release"), Path("/usr/bin/true"))
+                if p.is_file() and not p.is_symlink())
+    load_launcher().trusted_path(real)
 
 
 def test_refused_snapshot_never_executes(monkeypatch):

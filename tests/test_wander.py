@@ -1,5 +1,6 @@
 """Unit tests for pxh.wander (extracted from bin/px-wander heredoc)."""
 import datetime as dt
+import inspect
 import json
 import re
 import time
@@ -562,9 +563,12 @@ def test_describe_scene_timeout_has_margin_over_describe_scene():
         f"tool-describe-scene's worst case ({inner_worst_case}s); raise "
         f"wander.DESCRIBE_SCENE_TIMEOUT alongside vision.DESCRIBE_TIMEOUT_S"
     )
-    # and the tool's voice call must itself be bounded
-    assert re.search(r"TOOL_VOICE.*\n.*\n\s*check=False, env=env, timeout=\d+", src) or \
-           re.search(r"timeout=60\)", src), "tool-voice call in describe-scene is unbounded"
+    # and the tool's voice call must itself be bounded, at the 60s counted above
+    # for wander, which keeps out of the longer Nest allowance by opting out.
+    assert re.search(r"speech_timeout = \d+ if routed_to_nest else 60\b", src)
+    assert re.search(r"env=env, timeout=speech_timeout\)", src), (
+        "tool-voice call in describe-scene is unbounded")
+    assert 'env["PX_VOICE_NO_ROUTE"] = "1"' in inspect.getsource(wander._call_describe_scene)
 
 
 def test_px_dry_env_forces_dry(monkeypatch, capsys, tmp_path):

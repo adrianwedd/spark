@@ -85,6 +85,14 @@ _LOG_WRITER = StallProofLineWriter(LOG_FILE, echo=lambda line: print(line, flush
 # detection does not leave the gate ajar.
 WAKE_GRANT_TTL_S = 180.0
 
+# How long one turn may take from the moment SPARK starts on it. Speech policy
+# is asked again before every clip of a long Nest reply, so a window that shut
+# partway would cut him off at night. Covers a slow model call, a camera look,
+# and the longest reply (nest_speech.MAX_REPLY_S and its last clip). The window
+# is still closed explicitly when the conversation ends, and never outlives
+# wake_grant.MAX_CONVERSATION_S.
+WAKE_TURN_TTL_S = 600.0
+
 
 def _refresh_wake_grant(grant_id: str | None) -> None:
     """Extend the window for one turn of the conversation that owns it.
@@ -100,7 +108,7 @@ def _refresh_wake_grant(grant_id: str | None) -> None:
     if not grant_id:
         return
     try:
-        wake_grant.refresh_grant(grant_id, ttl_s=WAKE_GRANT_TTL_S)
+        wake_grant.refresh_grant(grant_id, ttl_s=WAKE_TURN_TTL_S)
     except wake_grant.GrantWriteFailed as exc:
         log(f"wake grant: could not extend the window: {exc}")
 
